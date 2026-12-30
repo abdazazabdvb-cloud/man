@@ -1,10 +1,8 @@
-name: Build Creators Square Android APK
+name: Build Midan Prompts Android APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       zip_file:
@@ -17,142 +15,174 @@ permissions:
   contents: read
 
 concurrency:
-  group: creators-square-apk-${{ github.ref }}
+  group: midan-prompts-apk-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-android:
-    name: Extract and build APK
+    name: Prepare Flutter Android project and build APK
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
     steps:
-      - name: Get repository files
-        uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Install Java 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install latest stable Flutter
+      - name: Install Flutter 3.50.4
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.4'
           channel: stable
           cache: true
+          cache-dependency-path: '**/pubspec.lock'
 
-      - name: Locate and extract the ZIP
+      - name: Locate and extract project ZIP
         id: extract
         shell: bash
         env:
           ZIP_INPUT: ${{ github.event.inputs.zip_file || '' }}
         run: |
           set -Eeuo pipefail
-
-          WORK_DIR="$RUNNER_TEMP/creators-square-build"
-          EXTRACT_DIR="$WORK_DIR/source"
-          mkdir -p "$EXTRACT_DIR"
+          WORK_DIR="$RUNNER_TEMP/midan-prompts-build"
+          SOURCE_DIR="$WORK_DIR/source"
+          mkdir -p "$SOURCE_DIR"
 
           ZIP_PATH=""
           if [[ -n "${ZIP_INPUT:-}" ]]; then
-            # A manually supplied path must stay inside the checked-out repository.
             CANDIDATE="$(realpath -m "$GITHUB_WORKSPACE/$ZIP_INPUT")"
             case "$CANDIDATE" in
               "$GITHUB_WORKSPACE"/*) ;;
-              *) echo "ERROR: ZIP path must be inside the repository."; exit 1 ;;
+              *) echo "ERROR: ZIP path must stay inside the repository."; exit 1 ;;
             esac
-            if [[ ! -f "$CANDIDATE" ]]; then
-              echo "ERROR: ZIP file does not exist: $ZIP_INPUT"
-              exit 1
-            fi
+            [[ -f "$CANDIDATE" ]] || { echo "ERROR: ZIP not found: $ZIP_INPUT"; exit 1; }
             ZIP_PATH="$CANDIDATE"
           else
-            # Prefer the Creators Square archive if it is in the repository.
-            mapfile -t MATCHES < <(find "$GITHUB_WORKSPACE" \
-              -type f -iname 'CreatorsSquare-Android-*.zip' \
+            mapfile -t ZIPS < <(find "$GITHUB_WORKSPACE" -type f -iname '*.zip' \
               -not -path '*/.git/*' -not -path '*/build/*' | sort)
-
-            if [[ ${#MATCHES[@]} -eq 1 ]]; then
-              ZIP_PATH="${MATCHES[0]}"
-            elif [[ ${#MATCHES[@]} -gt 1 ]]; then
-              echo "ERROR: More than one CreatorsSquare ZIP was found. Run the workflow manually and specify zip_file."
-              printf 'Found: %s\n' "${MATCHES[@]}"
+            if [[ ${#ZIPS[@]} -eq 1 ]]; then
+              ZIP_PATH="${ZIPS[0]}"
+            elif [[ ${#ZIPS[@]} -gt 1 ]]; then
+              echo "ERROR: Multiple ZIP files found. Set workflow_dispatch > zip_file to the intended project archive."
+              printf 'Found: %s\n' "${ZIPS[@]}"
               exit 1
-            else
-              # Fallback: use a ZIP only if exactly one archive exists.
-              mapfile -t ALL_ZIPS < <(find "$GITHUB_WORKSPACE" \
-                -type f -iname '*.zip' \
-                -not -path '*/.git/*' -not -path '*/build/*' | sort)
-              if [[ ${#ALL_ZIPS[@]} -eq 1 ]]; then
-                ZIP_PATH="${ALL_ZIPS[0]}"
-              elif [[ ${#ALL_ZIPS[@]} -eq 0 ]]; then
-                echo "No ZIP found. Checking whether the Flutter project is already extracted in the repository."
-              else
-                echo "ERROR: Multiple ZIP files were found. Specify the correct one in workflow_dispatch > zip_file."
-                printf 'Found: %s\n' "${ALL_ZIPS[@]}"
-                exit 1
-              fi
             fi
           fi
 
           if [[ -n "$ZIP_PATH" ]]; then
-            echo "ZIP selected: ${ZIP_PATH#"$GITHUB_WORKSPACE"/}"
-            echo "Checking ZIP integrity..."
+            echo "Selected archive: ${ZIP_PATH#"$GITHUB_WORKSPACE"/}"
             unzip -tq "$ZIP_PATH"
-            echo "Extracting ZIP..."
-            unzip -oq "$ZIP_PATH" -d "$EXTRACT_DIR"
-            echo "SOURCE_DIR=$EXTRACT_DIR" >> "$GITHUB_ENV"
+            unzip -oq "$ZIP_PATH" -d "$SOURCE_DIR"
           else
-            echo "SOURCE_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+            echo "No ZIP supplied; checking the repository source directly."
+            SOURCE_DIR="$GITHUB_WORKSPACE"
           fi
+          echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
 
-      - name: Find Flutter Android project
-        id: project
+      - name: Find Flutter application by pubspec and lib/main.dart
         shell: bash
         run: |
           set -Eeuo pipefail
-          SOURCE_DIR="${SOURCE_DIR:-$GITHUB_WORKSPACE}"
-
-          mapfile -t PUBSPECS < <(find "$SOURCE_DIR" \
-            -type f -name pubspec.yaml \
-            -not -path '*/.dart_tool/*' \
-            -not -path '*/build/*' \
-            -not -path '*/.git/*' | sort)
+          mapfile -t PUBSPECS < <(find "$SOURCE_DIR" -type f -name pubspec.yaml \
+            -not -path '*/.dart_tool/*' -not -path '*/build/*' -not -path '*/.git/*' | sort)
 
           APP_DIR=""
           for PUBSPEC in "${PUBSPECS[@]}"; do
-            CANDIDATE_DIR="$(dirname "$PUBSPEC")"
-            if [[ -d "$CANDIDATE_DIR/android" ]]; then
-              APP_DIR="$CANDIDATE_DIR"
+            CANDIDATE="$(dirname "$PUBSPEC")"
+            if [[ -f "$CANDIDATE/lib/main.dart" ]]; then
+              APP_DIR="$CANDIDATE"
               break
             fi
           done
 
           if [[ -z "$APP_DIR" ]]; then
-            echo "ERROR: No Flutter app with both pubspec.yaml and android/ was found."
-            echo "Make sure the ZIP contains the complete Flutter project, not only lib/ or source files."
-            echo "pubspec.yaml files found: ${#PUBSPECS[@]}"
+            echo "ERROR: No Flutter source project containing pubspec.yaml and lib/main.dart was found."
+            printf 'Found pubspec files: %s\n' "${PUBSPECS[@]:-none}"
             exit 1
           fi
 
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
-          echo "Flutter project: $APP_DIR"
-          echo "pubspec.yaml:"
+          echo "Flutter source directory: $APP_DIR"
           sed -n '1,100p' "$APP_DIR/pubspec.yaml"
 
-      - name: Show tool versions
+      - name: Generate Android platform when missing
         shell: bash
         run: |
-          flutter --version
-          java -version
+          set -Eeuo pipefail
+          cd "$APP_DIR"
 
-      - name: Download Flutter packages
+          if [[ ! -d android ]]; then
+            echo "Android platform folder is missing; generating it with Flutter 3.50.4."
+            flutter create \
+              --platforms=android \
+              --project-name=midan_prompts \
+              --org=com.midan \
+              --no-pub \
+              .
+          fi
+
+          test -f android/app/src/main/AndroidManifest.xml || {
+            echo "ERROR: AndroidManifest.xml was not generated."; exit 1;
+          }
+          test -f android/app/build.gradle.kts || test -f android/app/build.gradle || {
+            echo "ERROR: Android Gradle app configuration is missing."; exit 1;
+          }
+
+          # The app downloads its catalogue and preview images, so INTERNET must be
+          # declared in the release manifest, not only in the debug manifest.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          text = manifest.read_text(encoding='utf-8')
+          if 'android.permission.INTERNET' not in text:
+              text = re.sub(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    <uses-permission android:name="android.permission.INTERNET" />',
+                  text,
+                  count=1,
+              )
+          text = re.sub(r'android:label="[^"]*"', 'android:label="ميدان المبدعين"', text, count=1)
+          manifest.write_text(text, encoding='utf-8')
+          PY
+
+          # Use the supplied launcher icons when they exist.
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            SRC="branding/android/mipmap-${density}/ic_launcher.png"
+            DEST="android/app/src/main/res/mipmap-${density}/ic_launcher.png"
+            if [[ -f "$SRC" && -d "$(dirname "$DEST")" ]]; then
+              cp "$SRC" "$DEST"
+            fi
+          done
+
+          echo "Android platform is ready."
+
+      - name: Resolve Flutter dependencies
         shell: bash
         run: |
           set -Eeuo pipefail
           cd "$APP_DIR"
           flutter pub get
+
+      - name: Analyze Dart code
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$APP_DIR"
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run Flutter tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$APP_DIR"
+          flutter test
 
       - name: Build release APK
         shell: bash
@@ -160,22 +190,16 @@ jobs:
           set -Eeuo pipefail
           cd "$APP_DIR"
           flutter build apk --release
-
           APK="$APP_DIR/build/app/outputs/flutter-apk/app-release.apk"
-          if [[ ! -s "$APK" ]]; then
-            echo "ERROR: Flutter finished but app-release.apk was not created at the expected path."
-            find "$APP_DIR/build" -type f -name '*.apk' -print 2>/dev/null || true
-            exit 1
-          fi
-
+          test -s "$APK"
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp "$APK" "$GITHUB_WORKSPACE/dist/CreatorsSquare-Android.apk"
-          ls -lh "$GITHUB_WORKSPACE/dist/CreatorsSquare-Android.apk"
+          cp "$APK" "$GITHUB_WORKSPACE/dist/Midan-Prompts-5000.apk"
+          ls -lh "$GITHUB_WORKSPACE/dist/Midan-Prompts-5000.apk"
 
-      - name: Upload APK for download
-        uses: actions/upload-artifact@v7
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: CreatorsSquare-Android-APK-${{ github.run_number }}
-          path: dist/CreatorsSquare-Android.apk
+          name: Midan-Prompts-5000-APK-${{ github.run_number }}
+          path: dist/Midan-Prompts-5000.apk
           if-no-files-found: error
           retention-days: 30
