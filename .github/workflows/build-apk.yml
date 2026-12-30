@@ -161,6 +161,13 @@ jobs:
             fi
           done
 
+          # Do not let flutter create's default MyApp test break this app's test suite.
+          # Keep the project's own widget_test.dart (which checks the pinned catalogue).
+          if [[ -f test/widget_test.dart ]] && grep -q "MyApp" test/widget_test.dart; then
+            echo "Removing generated Flutter MyApp sample test."
+            rm test/widget_test.dart
+          fi
+
           echo "Android platform is ready."
 
       - name: Resolve Flutter dependencies
