@@ -133,8 +133,6 @@ jobs:
             echo "ERROR: Android Gradle app configuration is missing."; exit 1;
           }
 
-          # The app downloads its catalogue and preview images, so INTERNET must be
-          # declared in the release manifest, not only in the debug manifest.
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -152,7 +150,6 @@ jobs:
           manifest.write_text(text, encoding='utf-8')
           PY
 
-          # Use the supplied launcher icons when they exist.
           for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             SRC="branding/android/mipmap-${density}/ic_launcher.png"
             DEST="android/app/src/main/res/mipmap-${density}/ic_launcher.png"
@@ -161,8 +158,6 @@ jobs:
             fi
           done
 
-          # Do not let flutter create's default MyApp test break this app's test suite.
-          # Keep the project's own widget_test.dart (which checks the pinned catalogue).
           if [[ -f test/widget_test.dart ]] && grep -q "MyApp" test/widget_test.dart; then
             echo "Removing generated Flutter MyApp sample test."
             rm test/widget_test.dart
@@ -199,14 +194,23 @@ jobs:
           flutter build apk --release
           APK="$APP_DIR/build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK"
+
+          echo "Checking APK ZIP integrity..."
+          unzip -t "$APK"
+
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp "$APK" "$GITHUB_WORKSPACE/dist/Midan-Prompts-5000.apk"
-          ls -lh "$GITHUB_WORKSPACE/dist/Midan-Prompts-5000.apk"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum Midan-Prompts-5000.apk | tee SHA256SUMS.txt
+          ls -lh Midan-Prompts-5000.apk SHA256SUMS.txt
 
-      - name: Upload APK artifact
+      - name: Upload APK artifact (no compression)
         uses: actions/upload-artifact@v4
         with:
           name: Midan-Prompts-5000-APK-${{ github.run_number }}
-          path: dist/Midan-Prompts-5000.apk
+          path: |
+            dist/Midan-Prompts-5000.apk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
+          compression-level: 0
           retention-days: 30
